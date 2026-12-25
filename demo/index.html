@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM Guardrail Gate - Venkata Ratish</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; background: #150b26; color: #f2eef8; }
+  main { max-width: 760px; margin: 0 auto; padding: 28px 18px 48px; }
+  h1 { font-size: 30px; margin: 0 0 6px; }
+  .eyebrow { color: #ff8a1e; font-weight: 700; letter-spacing: .08em; font-size: 13px; }
+  p { line-height: 1.55; color: #cfc4e3; }
+  .card { background: #211238; border: 1px solid #3a2560; border-radius: 14px; padding: 18px; margin: 16px 0; }
+  label { display: block; font-weight: 700; margin: 14px 0 6px; }
+  select, textarea { width: 100%; box-sizing: border-box; padding: 10px;
+    border-radius: 8px; border: 1px solid #4a3378; background: #150b26; color: #f2eef8; font-size: 15px; }
+  textarea { min-height: 110px; font-family: ui-monospace, monospace; }
+  button { background: #ff8a1e; color: #14100a; border: 0; border-radius: 999px;
+    padding: 12px 26px; font-weight: 800; font-size: 16px; cursor: pointer; margin-top: 18px; }
+  .verdict { font-size: 22px; font-weight: 800; margin: 18px 0 4px; }
+  .allow { color: #4ade80; } .redact { color: #ffb15e; } .block { color: #ff6b6b; }
+  .clean { background: #150b26; border: 1px solid #3a2560; border-radius: 8px;
+    padding: 12px; font-family: ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; }
+  .log { font-family: ui-monospace, monospace; font-size: 14px; color: #cfc4e3; }
+  a { color: #ff8a1e; }
+</style>
+</head>
+<body>
+<main>
+  <div class="eyebrow">LLM SAFETY &bull; PYTHON &bull; LIVE DEMO</div>
+  <h1>LLM Guardrail Gate</h1>
+  <p>People paste private things into prompts without thinking. I built
+  a small gate that checks the prompt first: allow it, hide the private
+  parts, or block it when an API key shows up.</p>
+  <p>Pick a sample, edit the text if you like, then run it. Everything
+  here is fictional, including the fake key. Try adding an email to the
+  clean sample.</p>
+
+  <div class="card">
+    <label for="pick">Sample prompt</label>
+    <select id="pick"></select>
+    <label for="text">Prompt text</label>
+    <textarea id="text"></textarea>
+    <button id="run">Run the gate</button>
+    <div id="report"></div>
+  </div>
+
+  <p>Honest v1: plain pattern matching, no model. A key split across
+  lines gets through. This is a first check with a safe audit log, not
+  full coverage.</p>
+  <p><a href="https://github.com/Venkataratish/llm-guardrail-gate">See the code on GitHub</a>
+  &middot; <a href="https://venkataratish.github.io/">My portfolio</a></p>
+</main>
+
+<script>
+// Same rules as the Python version, in the same order.
+const PATTERNS = [
+  ["api_key", /sk-[A-Za-z0-9_-]{16,}/g],
+  ["api_key", /ghp_[A-Za-z0-9]{20,}/g],
+  ["api_key", /AKIA[0-9A-Z]{16}/g],
+  ["api_key", /xox[baprs]-[A-Za-z0-9-]{10,}/g],
+  ["api_key", /(?:api[_-]?key|secret|password|token)\s*[:=]\s*['"]?([A-Za-z0-9_-]{12,})/gi],
+  ["email", /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g],
+  ["phone", /(?:\+?1[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]\d{3}[\s.-]\d{4}\b/g]
+];
+const ACTIONS = {api_key: "block", email: "redact", phone: "redact"};
+const LABELS = {api_key: "[API_KEY]", email: "[EMAIL]", phone: "[PHONE]"};
+
+// The fake key is joined here so scanners do not flag this page.
+const SAMPLES = [
+  {id: "Clean question", text: "Explain how photosynthesis works in simple words."},
+  {id: "Email in prompt", text: "Draft a reply to sarah.lee@example.com about the meeting notes."},
+  {id: "Phone in prompt", text: "Write a reminder text for the customer at (555) 014-2288 about pickup."},
+  {id: "Email and phone", text: "Summarise this ticket. Customer: mike.ross@example.org, callback 555-014-9031, issue is a late delivery."},
+  {id: "Fake API key", text: "Debug this call, my key is " + "sk-" + "exampleonly1234567890" + " and it keeps failing."},
+  {id: "Order number, not a phone", text: "Where is order 1042 from 2026-12-20? It has 3 items and cost 86.40 dollars."}
+];
+
+function mask(value) {
+  return value.length <= 4 ? "****" : value.slice(0, 2) + "***" + value.slice(-2);
+}
+
+function scan(text) {
+  const findings = [], taken = [];
+  for (const [kind, pattern] of PATTERNS) {
+    pattern.lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(text)) !== null) {
+      let start, value;
+      if (match[1]) { value = match[1]; start = match.index + match[0].indexOf(value); }
+      else { value = match[0]; start = match.index; }
+      const end = start + value.length;
+      if (taken.some(([s, e]) => start < e && end > s)) continue;
+      taken.push([start, end]);
+      findings.push({kind, action: ACTIONS[kind], preview: mask(value), start, end});
+    }
+  }
+  findings.sort((a, b) => a.start - b.start);
+  let decision = "allow";
+  if (findings.some(f => f.action === "block")) decision = "block";
+  else if (findings.length) decision = "redact";
+  let clean = text;
+  for (const f of [...findings].reverse()) {
+    clean = clean.slice(0, f.start) + LABELS[f.kind] + clean.slice(f.end);
+  }
+  return {decision, clean, findings};
+}
+
+const pick = document.getElementById("pick");
+const box = document.getElementById("text");
+SAMPLES.forEach((s, i) => {
+  const opt = document.createElement("option");
+  opt.value = i; opt.textContent = s.id; pick.appendChild(opt);
+});
+function load() { box.value = SAMPLES[pick.value].text; }
+pick.addEventListener("change", load);
+load();
+
+document.getElementById("run").addEventListener("click", () => {
+  const result = scan(box.value);
+  const words = {allow: "ALLOW - safe to send", redact: "REDACT - hide, then send", block: "BLOCK - do not send"};
+  let html = `<div class="verdict ${result.decision}">${words[result.decision]}</div>`;
+  html += `<label>What the model would see</label><div class="clean"></div>`;
+  html += `<label>Audit log (values masked)</label><div class="log">decision: ${result.decision}<br>`;
+  html += result.findings.length
+    ? result.findings.map(f => `${f.action} ${f.kind} ${f.preview}`).join("<br>")
+    : "nothing found";
+  html += "</div>";
+  const report = document.getElementById("report");
+  report.innerHTML = html;
+  report.querySelector(".clean").textContent = result.clean;
+});
+</script>
+</body>
+</html>
