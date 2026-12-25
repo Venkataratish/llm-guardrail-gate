@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llm-guardrail-gate"
+version = "0.1.0"
+description = "Scan prompts for emails, phone numbers and API-key shapes before they reach a model"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+llm-guardrail-gate = "llm_guardrail_gate.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
